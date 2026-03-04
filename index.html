@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Campus Assassin - P2P</title>
+    <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+    <style>
+        body {
+            background-color: #121212; color: #ffffff; font-family: 'Courier New', Courier, monospace;
+            margin: 0; padding: 20px; text-align: center;
+        }
+        .screen { display: none; }
+        .active { display: block; }
+        h1 { color: #ff3333; }
+        .btn {
+            background-color: #ff3333; color: white; border: none; padding: 15px;
+            font-size: 16px; font-weight: bold; border-radius: 5px; cursor: pointer;
+            margin-top: 15px; width: 100%;
+        }
+        .btn:disabled { background-color: #555; cursor: not-allowed; }
+        .btn-blue { background-color: #0077ff; }
+        .data-box { background: #1e1e1e; padding: 15px; border-radius: 8px; margin-top: 15px; text-align: left; }
+        #kill-btn { background-color: #aa0000; font-size: 24px; padding: 20px; display: none; }
+    </style>
+</head>
+<body>
+
+    <div id="lobby-screen" class="screen active">
+        <h1>ESAD MAFIA</h1>
+        <p>Are you the Target or the Killer?</p>
+        
+        <div class="data-box" style="text-align: center;">
+            <h3>I AM THE TARGET</h3>
+            <button class="btn btn-blue" onclick="hostGame()">Create Game Code</button>
+            <p id="room-code-display" style="font-size: 24px; font-weight: bold; color: #0077ff;"></p>
+        </div>
+
+        <div class="data-box" style="text-align: center;">
+            <h3>I AM THE KILLER</h3>
+            <input type="text" id="join-code" placeholder="Enter 4-Digit Code" style="padding: 10px; width: 80%; font-size: 16px; text-align: center;">
+            <button class="btn" onclick="joinGame()">Join Target's Game</button>
+        </div>
+        <p id="status-msg" style="color: #ffcc00; margin-top: 20px;"></p>
+    </div>
+
+    <div id="game-screen" class="screen">
+        <h1 id="role-title">RADAR ACTIVE</h1>
+        <p id="connection-status" style="color:#00ff00;">Waiting for other player...</p>
+        
+        <div class="data-box">
+            <b>Target Distance:</b><br>
+            <h2 id="target-dist" style="margin: 10px 0; color: #ffcc00;">Locating...</h2>
+            <p id="panic-msg" style="color: #ff3333; font-weight: bold;"></p>
+        </div>
+
+        <button id="kill-btn" class="btn" disabled onclick="executeKill()">ASSASSINATE TARGET</button>
+    </div>
+
+    <script>
+        const ESAD_LAT = 41.1825;  
+        const ESAD_LNG = -8.6652;  
+        const GEOFENCE_KM = 10; 
+        const KILL_METERS = 10; 
+
+        let myRole = '';
+        let peer = null;
+        let connection = null;
+        let myLat = 0, myLng = 0;
+        let watchId;
+
+        // --- HAVERSINE MATH ---
+        function calculateDistance(lat1, lon1, lat2, lon2) {
+            if ((lat1 == lat2) && (lon1 == lon2)) return 0;
+            var radlat1 = Math.PI * lat1/180;
+            var radlat2 = Math.PI * lat2/180;
+            var theta = lon1-lon2;
+            var dist = Math.sin(radlat1) * Math.sin(radlat2) + Math.cos(radlat1) * Math.cos(radlat2) * Math.cos(Math.PI * theta/180);
+            dist = Math.acos(Math.min(dist, 1)) * 180/Math.PI * 60 * 1.1515 * 1.609344 * 1000; // Returns Meters
+            return dist;
+        }
+
+        // --- P2P NETWORKING ---
+        function hostGame() {
+            myRole = 'target';
+            const roomCode = Math.floor(1000 + Math.random() * 9000); // Generate 4 digit code
+            document.getElementById('room-code-display').innerText = "CODE: " + roomCode;
+            document.getElementById('status-msg').innerText = "Waiting for Killer to connect...";
+
+            peer = new Peer('esad-mafia-' + roomCode);
+            
+            peer.on('connection', (conn) => {
+                connection = conn;
+                setupGame();
+            });
+        }
+
+        function joinGame() {
+            myRole = 'killer';
+            const code = document.getElementById('join-code').value;
+            if(!code) return alert("Enter the code!");
+            document.getElementById('status-msg').innerText = "Connecting to Target...";
+
+            peer = new Peer();
+            peer.on('open', () => {
+                connection = peer.connect('esad-mafia-' + code);
+                connection.on('open', () => {
+                    setupGame();
+                });
+            });
+        }
+
+        function setupGame() {
+            document.getElementById('lobby-screen').classList.remove('active');
+            document.getElementById('game-screen').classList.add('active');
+            document.getElementById('connection-status').innerText = "LINK ESTABLISHED. GPS SYNCING.";
+            
+            if(myRole === 'killer') {
+                document.getElementById('role-title').innerText = "HUNTING TARGET";
+                document.getElementById('kill-btn').style.display = "block";
+            } else {
+                document.getElementById('role-title').innerText = "EVADING KILLER";
+            }
+
+            // Start sending my GPS to the other guy every 3 seconds
+            setInterval(() => {
+                if(myLat !== 0 && connection && connection.open) {
+                    connection.send({ lat: myLat, lng: myLng });
+                }
+            }, 3000);
+
+            // Listen for the other guy's GPS
+            connection.on('data', (data) => {
+                updateRadar(data.lat, data.lng);
+            });
+
+            // Start tracking my own GPS
+            if (navigator.geolocation) {
+                watchId = navigator.geolocation.watchPosition(
+                    (pos) => { myLat = pos.coords.latitude; myLng = pos.coords.longitude; },
+                    (err) => { console.warn(err); },
+                    { enableHighAccuracy: true }
+                );
+            }
+        }
+
+        // --- GAME LOGIC ---
+        function updateRadar(enemyLat, enemyLng) {
+            if(myLat === 0) return; // Wait until I have my own GPS
+
+            // Geofence check
+            if((calculateDistance(myLat, myLng, ESAD_LAT, ESAD_LNG) / 1000) > GEOFENCE_KM) {
+                document.getElementById('target-dist').innerText = "SAFE ZONE (Off Campus)";
+                return;
+            }
+
+            const distMeters = calculateDistance(myLat, myLng, enemyLat, enemyLng);
+            document.getElementById('target-dist').innerText = distMeters.toFixed(1) + " meters";
+
+            if(myRole === 'killer') {
+                const killBtn = document.getElementById('kill-btn');
+                if(distMeters <= KILL_METERS) {
+                    killBtn.disabled = false;
+                    killBtn.style.backgroundColor = "#ff0000";
+                } else {
+                    killBtn.disabled = true;
+                    killBtn.style.backgroundColor = "#555555";
+                }
+            } else {
+                // Paranoia feature for the Target
+                const panicMsg = document.getElementById('panic-msg');
+                if(distMeters <= 50) {
+                    panicMsg.innerText = "WARNING: KILLER IS CLOSE!";
+                } else {
+                    panicMsg.innerText = "";
+                }
+            }
+        }
+
+        function executeKill() {
+            alert("TARGET ELIMINATED. Game Over.");
+            connection.send({ command: "kill" }); // Tell target they died
+        }
+
+        // Listen for the kill command if I am the target
+        setInterval(() => {
+            if(connection && connection.open) {
+                connection.on('data', (data) => {
+                    if(data.command === "kill") alert("YOU WERE ASSASSINATED.");
+                });
+            }
+        }, 1000);
+    </script>
+</body>
+</html>
